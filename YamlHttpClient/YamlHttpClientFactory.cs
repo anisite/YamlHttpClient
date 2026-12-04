@@ -108,6 +108,39 @@ namespace YamlHttpClient
         }
 
         /// <summary>
+        /// Cookie jar owned by the caller (one execution of a client set); null : see <see cref="HttpClientSettings.UseCookies"/>.
+        /// </summary>
+        internal CookieContainer? CookieJar { get; set; }
+
+        private bool KeepsCookies => CookieJar != null || HttpClientSettings.UseCookies;
+
+        /// <summary>
+        /// A client that keeps cookies, to be disposed after its call : the pooled clients are shared between callers.
+        /// </summary>
+        private HttpClient CreateCookieClient()
+        {
+            var handler = CreateMessageHandlerInternal(null);
+            var jar = CookieJar ?? new CookieContainer();
+
+            if (handler is SocketsHttpHandler sockets)
+            {
+                sockets.UseCookies = true;
+                sockets.CookieContainer = jar;
+            }
+            else if (handler is HttpClientHandler classic)
+            {
+                classic.UseCookies = true;
+                classic.CookieContainer = jar;
+            }
+            else
+            {
+                throw new NotSupportedException($"use_cookies requires a SocketsHttpHandler or an HttpClientHandler, not {handler.GetType().Name}.");
+            }
+
+            return CreateHttpClientInternal(handler);
+        }
+
+        /// <summary>
         /// Key of the shared HttpClient, also part of the response cache key. Everything that shapes the client or its handler is in it :
         /// sharing must never change how a caller authenticates. A subclass whose handler depends on something else (client certificate, ...)
         /// must override this method and add it.
@@ -239,7 +272,8 @@ namespace YamlHttpClient
             // 1. VÉRIFICATION DU CACHE AVANT L'APPEL
             // ==========================================
             // A mocked response is never cached : a real call with the same request would receive it.
-            if (cacheSettings?.Enabled == true && HttpClientSettings.Mock?.Enabled != true)
+            // Nor is anything cached for a call that keeps cookies : the answer depends on a session the key cannot see.
+            if (cacheSettings?.Enabled == true && HttpClientSettings.Mock?.Enabled != true && !KeepsCookies)
             {
                 // On génère le message juste pour calculer la clé : URL, en-têtes et body compilés
                 using var msgForCache = requestFactory();
@@ -413,7 +447,8 @@ namespace YamlHttpClient
             // ==========================================
             // NORMAL CALL (If the monkey hasn't struck)
             // ==========================================
-            var client = GetHttpClient();
+            using var cookieClient = KeepsCookies ? CreateCookieClient() : null;
+            var client = cookieClient ?? GetHttpClient();
 
             try
             {

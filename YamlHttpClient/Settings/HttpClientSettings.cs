@@ -24,6 +24,11 @@ namespace YamlHttpClient.Settings
         /// <summary />
         [YamlMember(Alias = "use_default_credentials")]
         public bool UseDefaultCredentials { get; set; }
+        /// <summary>
+        /// Keeps cookies during the call (redirects included). The client is then private to the call, never pooled, and responses are not cached.
+        /// </summary>
+        [YamlMember(Alias = "use_cookies")]
+        public bool UseCookies { get; set; }
         /// <summary />
         [YamlMember(Alias = "headers")]
         public Dictionary<string, string> Headers { get; set; }
