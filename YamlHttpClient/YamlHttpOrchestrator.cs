@@ -3,6 +3,7 @@ using HandlebarsDotNet;
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -54,25 +55,34 @@ namespace YamlHttpClient
             // Convert typed SequenceStepSettings to the dynamic shape ExecuteSequenceAsync expects
             var steps = set.Sequence.Select(s => (dynamic)new { HttpClient = s.HttpClient, As = s.As ?? s.HttpClient });
 
-            return ExecuteSequenceAsync(
-                inputData: inputData,
-                sequenceAppels: steps,
-                dictClientsConfig: config.HttpClient,
-                dataAdapterTemplate: set.DataAdapter?.Template,
-                defaultHttpTimeout: defaultHttpTimeout,
-                ct: ct);
+            // One jar per execution : the session opened by a step serves the next ones, never another execution.
+            var cookieJar = set.UseCookies ? new CookieContainer() : null;
+
+            return RunSequenceAsync((object)inputData, steps, config.HttpClient, set.DataAdapter?.Template, defaultHttpTimeout, cookieJar, ct);
         }
 
         /// <summary>
         /// Executes an explicit sequence of HTTP calls and returns the result, optionally
         /// shaped by a Handlebars data adapter template.
         /// </summary>
-        public async Task<string> ExecuteSequenceAsync(
+        public Task<string> ExecuteSequenceAsync(
                               dynamic inputData,
                               IEnumerable<dynamic> sequenceAppels,
                               Dictionary<string, HttpClientSettings> dictClientsConfig,
                               string? dataAdapterTemplate,
                               TimeSpan? defaultHttpTimeout,
+                              CancellationToken ct)
+        {
+            return RunSequenceAsync((object)inputData, sequenceAppels, dictClientsConfig, dataAdapterTemplate, defaultHttpTimeout, null, ct);
+        }
+
+        private async Task<string> RunSequenceAsync(
+                              object inputData,
+                              IEnumerable<dynamic> sequenceAppels,
+                              Dictionary<string, HttpClientSettings> dictClientsConfig,
+                              string? dataAdapterTemplate,
+                              TimeSpan? defaultHttpTimeout,
+                              CookieContainer? cookieJar,
                               CancellationToken ct)
         {
             if (sequenceAppels == null) throw new ArgumentNullException(nameof(sequenceAppels));
@@ -99,7 +109,7 @@ namespace YamlHttpClient
                 clientDef.Cache ??= _options.DefaultCacheSettings;
                 clientDef.Retry ??= _options.DefaultRetrySettings;
 
-                var client = new YamlHttpClientFactory(clientDef, defaultHttpTimeout ?? TimeSpan.FromSeconds(30), _handlebarsEngine);
+                var client = new YamlHttpClientFactory(clientDef, defaultHttpTimeout ?? TimeSpan.FromSeconds(30), _handlebarsEngine) { CookieJar = cookieJar };
                
                 HttpResponseMessage response = await client.AutoCallAsync(aggregatedData, ct);
 

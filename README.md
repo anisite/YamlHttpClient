@@ -128,6 +128,8 @@ http_client:
       headers:
         Content-Type: 'application/json'
       body: '{ "result": "mocked" }'
+
+    use_cookies: false   # see Cookie sessions
 ```
 
 ---
@@ -228,7 +230,17 @@ var response = await httpClient.AutoCallAsync(myData);
 
 ## Cache
 
-Responses are cached in memory keyed by `Method + URL + body hash`. Only successful responses (2xx) are cached. The cache is shared across all instances for the same URL.
+Clients are shared between callers with identical settings and do not store cookies : to keep a session, see [Cookie sessions](#cookie-sessions).
+
+Responses are cached in memory. The key is a hash of the method, the resolved URL, **every request header** and the body, along with the client settings (URL template, `use_default_credentials`, timeout), so that a caller never receives a response obtained with other credentials. Only successful responses (2xx) are cached, and mocked responses never are.
+
+Headers whose value changes on every call (correlation or idempotency ids) can be left out of the key, otherwise the cache never hits. Never list a header that identifies or authorizes the caller:
+
+```yaml
+    cache:
+      enabled: true
+      ignore_headers: [ X-Correlation-Id, Idempotency-Key ]
+```
 
 ```yaml
 http_client:
@@ -467,6 +479,23 @@ http_client:
 ```
 
 > If `data_adapter.template` is omitted or blank, `ExecuteSetAsync` returns the full aggregated data object as raw JSON.
+
+### Cookie sessions
+
+Cookies are not kept unless asked for. With `use_cookies: true` on a set, each execution gets its own cookie jar, shared by its steps and by their redirects, and never by another execution :
+
+```yaml
+http_client_set:
+  account:
+    use_cookies: true
+    sequence:
+      - http_client: sign_in        # receives the session cookie
+      - http_client: get_account    # sends it back, nothing to declare
+```
+
+On a single `http_client`, `use_cookies: true` keeps cookies during that call only (a sign-in that sets a cookie then redirects).
+
+Such calls use a client of their own instead of the shared pool, so each one opens a new connection, and their responses are never cached. Without `use_cookies`, a cookie can still be sent by declaring a `Cookie` header.
 
 ### Data model inside templates
 

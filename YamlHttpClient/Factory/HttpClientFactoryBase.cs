@@ -96,7 +96,9 @@ namespace YamlHttpClient.Factory
                 // Ferme silencieusement les connexions inactives après 15 minutes pour rafraîchir les DNS
                 // sans briser les requêtes en cours.
                 PooledConnectionLifetime = TimeSpan.FromMinutes(15),
-                AutomaticDecompression = DecompressionMethods.None
+                AutomaticDecompression = DecompressionMethods.None,
+                // The client is shared between callers : a cookie received by one must never be sent for another.
+                UseCookies = false
             };
 
             if (!string.IsNullOrEmpty(proxyUrl))

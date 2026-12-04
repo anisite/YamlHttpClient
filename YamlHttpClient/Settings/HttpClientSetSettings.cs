@@ -10,6 +10,12 @@ namespace YamlHttpClient.Settings
     public class HttpClientSetSettings
     {
         /// <summary>
+        /// Gives each execution of the pipeline its own cookie jar, shared by its steps (session sign-in). Responses are then not cached.
+        /// </summary>
+        [YamlMember(Alias = "use_cookies")]
+        public bool UseCookies { get; set; }
+
+        /// <summary>
         /// Ordered list of HTTP client steps to execute.
         /// </summary>
         [YamlMember(Alias = "sequence")]
