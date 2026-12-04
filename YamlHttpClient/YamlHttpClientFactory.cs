@@ -2,9 +2,12 @@
 using HandlebarsDotNet.Extension.Json;
 using Microsoft.Extensions.Caching.Memory;
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -105,12 +108,59 @@ namespace YamlHttpClient
         }
 
         /// <summary>
-        /// Cache key
+        /// Key of the shared HttpClient, also part of the response cache key. Everything that shapes the client or its handler is in it :
+        /// sharing must never change how a caller authenticates. A subclass whose handler depends on something else (client certificate, ...)
+        /// must override this method and add it.
         /// </summary>
         /// <returns></returns>
         protected override string GetCacheKey()
         {
-            return _uniqueId;
+            return $"{GetType().AssemblyQualifiedName}|{HttpClientSettings.UseDefaultCredentials}|{DefaultClientTimeout.Ticks}|{_uniqueId}";
+        }
+
+        /// <summary>
+        /// Key of a cached response : client key, method, resolved URL, every request header (but the ones listed in "ignore_headers") and body.
+        /// Fields are length prefixed, then hashed so that secrets do not stay readable in the key.
+        /// </summary>
+        private async Task<string> BuildResponseCacheKeyAsync(HttpRequestMessage request, CacheSettings cache)
+        {
+            var ignored = new HashSet<string>(cache.IgnoreHeaders ?? Enumerable.Empty<string>(), StringComparer.OrdinalIgnoreCase);
+            var body = request.Content is null ? Array.Empty<byte>() : await request.Content.ReadAsByteArrayAsync();
+
+            IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers = request.Headers;
+
+            if (request.Content != null)
+            {
+                headers = headers.Concat(request.Content.Headers);
+            }
+
+            using var buffer = new MemoryStream();
+
+            using (var writer = new BinaryWriter(buffer, Encoding.UTF8, true))
+            {
+                writer.Write(GetCacheKey());
+                writer.Write(request.Method.Method);
+                writer.Write(request.RequestUri?.OriginalString ?? string.Empty);
+
+                foreach (var header in headers.Where(h => !ignored.Contains(h.Key)).OrderBy(h => h.Key, StringComparer.OrdinalIgnoreCase))
+                {
+                    var values = header.Value.ToArray();
+                    writer.Write(header.Key.ToLowerInvariant());
+                    writer.Write(values.Length);
+
+                    foreach (var value in values)
+                    {
+                        writer.Write(value);
+                    }
+                }
+
+                writer.Write(string.Empty); // end of headers
+                writer.Write(body.Length);
+                writer.Write(body);
+            }
+
+            using var sha = SHA256.Create();
+            return "CACHE_" + Convert.ToBase64String(sha.ComputeHash(buffer.ToArray()));
         }
 
         /// <summary>
@@ -188,18 +238,12 @@ namespace YamlHttpClient
             // ==========================================
             // 1. VÉRIFICATION DU CACHE AVANT L'APPEL
             // ==========================================
-            if (cacheSettings?.Enabled == true)
+            // A mocked response is never cached : a real call with the same request would receive it.
+            if (cacheSettings?.Enabled == true && HttpClientSettings.Mock?.Enabled != true)
             {
-                // On génère le message juste pour lire son URL et son Body compilé
+                // On génère le message juste pour calculer la clé : URL, en-têtes et body compilés
                 using var msgForCache = requestFactory();
-                string url = msgForCache.RequestUri?.ToString() ?? string.Empty;
-
-                // On lit le body compilé par Handlebars
-                string bodyStr = msgForCache.Content != null ? await msgForCache.Content.ReadAsStringAsync() : string.Empty;
-
-                // Clé unique : Méthode + URL + Hash du Body. 
-                // GetHashCode() est ultra rapide et parfait pour la RAM.
-                cacheKey = $"CACHE_{HttpClientSettings.Method}_{url}_{bodyStr.GetHashCode()}";
+                cacheKey = await BuildResponseCacheKeyAsync(msgForCache, cacheSettings);
 
                 // Si on a un "Cache Hit"
                 if (_httpResponseCache.TryGetValue(cacheKey, out CachedResponse cachedRes))
@@ -470,7 +514,9 @@ namespace YamlHttpClient
             var handler = new SocketsHttpHandler
             {
                 PooledConnectionLifetime = TimeSpan.FromMinutes(15),
-                AllowAutoRedirect = true
+                AllowAutoRedirect = true,
+                // The client is shared between callers : a cookie received by one must never be sent for another.
+                UseCookies = false
             };
 
             if (HttpClientSettings.UseDefaultCredentials)

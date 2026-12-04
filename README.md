@@ -228,7 +228,17 @@ var response = await httpClient.AutoCallAsync(myData);
 
 ## Cache
 
-Responses are cached in memory keyed by `Method + URL + body hash`. Only successful responses (2xx) are cached. The cache is shared across all instances for the same URL.
+Clients are shared between callers with identical settings and do not store cookies : to send one, declare a `Cookie` header.
+
+Responses are cached in memory. The key is a hash of the method, the resolved URL, **every request header** and the body, along with the client settings (URL template, `use_default_credentials`, timeout), so that a caller never receives a response obtained with other credentials. Only successful responses (2xx) are cached, and mocked responses never are.
+
+Headers whose value changes on every call (correlation or idempotency ids) can be left out of the key, otherwise the cache never hits. Never list a header that identifies or authorizes the caller:
+
+```yaml
+    cache:
+      enabled: true
+      ignore_headers: [ X-Correlation-Id, Idempotency-Key ]
+```
 
 ```yaml
 http_client:
